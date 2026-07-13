@@ -39,7 +39,7 @@ async function connectToRealChrome() {
     try {
         console.log('🔌 Đang kết nối tới Chrome thật qua cổng 9222...');
         const browser = await puppeteer.connect({
-            browserURL: 'http://127.0.0.1:9222',
+            browserURL: 'http://127.0.0.1:9223',
             defaultViewport: null
         });
         return browser;

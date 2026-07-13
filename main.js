@@ -1,6 +1,6 @@
-//"C:\Program Files\Google\Chrome\Application\chrome.exe" ^
-//--remote-debugging-port=9222 ^
-//--user-data-dir="D:\chrome-debug\okx-profile
+///Applications/Google\ Chrome.app/Contents/MacOS/Google\ Chrome \
+//--remote-debugging-port=9223 \
+//--user-data-dir="$HOME/chrome-debug/vantage-profile"
 
 const puppeteer = require('puppeteer-core'); // Dùng puppeteer-core để kết nối trình duyệt ngoài
 const cron = require('node-cron');
@@ -23,7 +23,7 @@ async function runGetRebate() {
 
     let browser;
     try {
-        const browserURL = 'http://127.0.0.1:9222';
+        const browserURL = 'http://127.0.0.1:9223';
         
         // Kết nối vào Chrome đang mở sẵn qua cổng Debug
         browser = await puppeteer.connect({ 

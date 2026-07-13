@@ -24,7 +24,7 @@ async function syncVantageCustomers() {
 
     let browser;
     try {
-        const browserURL = 'http://127.0.0.1:9222';
+        const browserURL = 'http://127.0.0.1:9223';
         
         // Kết nối vào Chrome đang mở sẵn qua cổng Debug
         browser = await puppeteer.connect({ 
