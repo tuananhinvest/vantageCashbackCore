@@ -1,7 +1,5 @@
 // checkFailedTransferHistory.js
-const puppeteer = require('puppeteer-extra');
-const StealthPlugin = require('puppeteer-extra-plugin-stealth');
-puppeteer.use(StealthPlugin());
+const puppeteer = require('puppeteer-core');
 const fs = require('fs');
 const path = require('path');
 require('dotenv').config();
@@ -24,21 +22,24 @@ function getTodayVN() {
 }
 
 async function checkFailedTransferHistory() {
-    const browser = await puppeteer.launch({
-            headless: false, // Bắt buộc phải để false khi vượt Cloudflare
-            defaultViewport: null,
-            args: [
-                "--no-sandbox",
-                "--disable-setuid-sandbox",
-                "--start-maximized",
-                // Thêm các cờ giúp giảm tỷ lệ bị Cloudflare nghi ngờ
-                "--disable-blink-features=AutomationControlled", 
-                "--lang=vi-VN,vi"
-            ],
-        });
-
-    const page = await browser.newPage();
-    page.setDefaultTimeout(60000);
+    let browser;
+    const browserURL = 'http://127.0.0.1:9222';
+            
+            // Kết nối vào Chrome đang mở sẵn qua cổng Debug
+            browser = await puppeteer.connect({ 
+                browserURL, 
+                defaultViewport: null 
+            });
+    
+            const pages = await browser.pages();
+            // Ưu tiên dùng tab đang mở sẵn, nếu không có thì tạo tab mới
+            const page = pages.length ? pages[0] : await browser.newPage();
+    
+            // Ép các thông số ngôn ngữ giống hệt cấu trúc dự án cũ của bạn
+            await page.setExtraHTTPHeaders({
+                'Accept-Language': 'vi-VN,vi;q=0.9,en-US;q=0.8,en;q=0.7',
+            });
+            try { await page.emulateTimezone('Asia/Ho_Chi_Minh'); } catch {}
 
     const today = getTodayVN();
 

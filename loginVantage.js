@@ -171,6 +171,27 @@ async function safeGotoUntilLoginPageReady(page, url, maxRetry = 15) {
 
 
 /* ================= LOGIN ================= */
+// --- HÀM PHỤ: NHẬP TÀI KHOẢN VÀ MẬT KHẨU (Xóa cũ, nhập mới) ---
+async function fillLoginCredentials(page) {
+    console.log('✍️ Tiến hành điền thông tin tài khoản...');
+
+    // 1. Chờ input xuất hiện
+    await page.waitForSelector('input[data-testid="userName_login"]', { visible: true });
+
+    // 2. Xóa sạch dữ liệu cũ trong ô Username (Email) đề phòng trường hợp nhập đè
+    await page.click('input[data-testid="userName_login"]', { clickCount: 3 });
+    await page.keyboard.press('Backspace');
+    await page.type('input[data-testid="userName_login"]', process.env.VANTAGE_EMAIL, { delay: 100 });
+
+    // 3. Xóa sạch dữ liệu cũ trong ô Password đề phòng nhập đè
+    await page.click('input[data-testid="password_login"]', { clickCount: 3 });
+    await page.keyboard.press('Backspace');
+    await page.type('input[data-testid="password_login"]', process.env.VANTAGE_PASSWORD, { delay: 100 });
+
+    await sleep(2000);
+}
+
+// --- HÀM CHÍNH: ĐĂNG NHẬP VANTAGE ---
 async function loginVantage(page) {
 
     // ✅ ÉP NGÔN NGỮ TIẾNG VIỆT
@@ -195,25 +216,50 @@ async function loginVantage(page) {
 
         await sleep(5000);
 
-        await page.waitForSelector('input[data-testid="userName_login"]', {
-            visible: true
-        });
+        // --- VÒNG LẶP KIỂM TRA VÀ NHẬP LẠI TÀI KHOẢN (TỐI ĐA 3 LẦN) ---
+        const MAX_FILL_RETRIES = 3;
+        let fillSuccess = false;
 
-        await page.type(
-            'input[data-testid="userName_login"]',
-            process.env.VANTAGE_EMAIL,
-            { delay: 50 }
-        );
+        for (let fillAttempt = 1; fillAttempt <= MAX_FILL_RETRIES; fillAttempt++) {
+            console.log(`📝 Lần thử nhập tài khoản thứ ${fillAttempt}/${MAX_FILL_RETRIES}...`);
+            
+            // Nhập thông tin tài khoản mật khẩu
+            await fillLoginCredentials(page);
 
-        await page.type(
-            'input[data-testid="password_login"]',
-            process.env.VANTAGE_PASSWORD,
-            { delay: 50 }
-        );
+            // Bấm nhẹ ra ngoài form hoặc bấm tab để trigger validation của Element UI
+            await page.keyboard.press('Tab');
+            await sleep(1000);
 
-        await sleep(2000);
+            // Kiểm tra xem có xuất hiện thông báo lỗi "Email address is required" không
+            const isEmailRequiredError = await page.evaluate(() => {
+                const errorElements = document.querySelectorAll('.el-form-item__error');
+                for (let el of errorElements) {
+                    if (el.textContent.includes('Email address is required')) {
+                        return true; // Có lỗi xuất hiện
+                    }
+                }
+                return false; // Sạch sẽ, không lỗi
+            });
 
-        // --- CLICK THỬ LẠI TỐI ĐA 5 LẦN ---
+            if (isEmailRequiredError) {
+                console.warn(`⚠️ Phát hiện lỗi: "Email address is required"! Form chưa nhận dạng được text.`);
+                if (fillAttempt === MAX_FILL_RETRIES) {
+                    throw new Error('❌ Vantage login đang load vui lòng thử lại');
+                }
+                console.log('🔄 Sẽ thực hiện xóa sạch và nhập lại sau 2 giây...');
+                await sleep(2000);
+            } else {
+                console.log('✅ Đã điền thông tin thành công và không phát hiện lỗi trường trống!');
+                fillSuccess = true;
+                break; // Thoát vòng lặp nhập liệu, chuyển sang bấm Login
+            }
+        }
+
+        if (!fillSuccess) {
+            throw new Error('❌ Vantage login đang load vui lòng thử lại');
+        }
+
+        // --- CLICK THỬ LẠI TỐI ĐA 5 LẦN ĐỂ SUBMIT FORM ---
         console.log('🔐 Bắt đầu nhấn nút đăng nhập...');
         
         const MAX_RETRIES = 5; 
@@ -259,6 +305,7 @@ async function loginVantage(page) {
 
         console.log('✅ Thủ tục đăng nhập hoàn tất!');
     }
+
 
     await sleep(3000);
 

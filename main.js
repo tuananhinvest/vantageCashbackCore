@@ -23,7 +23,7 @@ async function runGetRebate() {
 
     let browser;
     try {
-        const browserURL = 'http://127.0.0.1:9223';
+        const browserURL = 'http://127.0.0.1:9222';
         
         // Kết nối vào Chrome đang mở sẵn qua cổng Debug
         browser = await puppeteer.connect({ 
@@ -68,7 +68,7 @@ async function runGetRebate() {
 
 /* ================= CRON ================= */
 cron.schedule(
-    '59 9 * * *',
+    '1 10 * * *',
     async () => {
         console.log('⏰ Cron kích hoạt runGetRebate');
         await runGetRebate();
