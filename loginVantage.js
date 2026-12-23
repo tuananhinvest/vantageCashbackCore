@@ -69,30 +69,26 @@ async function skipVantageGuides(page, maxSteps = 3) {
 
     for (let i = 0; i < maxSteps; i++) {
         try {
-            // 1. Chờ cái khung Popover tổng xuất hiện
             const popoverSelector = '#driver-popover-content';
+            
+            // Hạ timeout xuống 5s tránh bị treo lâu nếu không có popover
             await page.waitForSelector(popoverSelector, {
-                timeout: 5000, // Giảm xuống 5 giây để kiểm tra nhanh guide
+                timeout: 5000,
                 visible: true
             });
 
-            // Đợi một chút ngắn để popup render xong hoàn toàn text
-            await new Promise(resolve => setTimeout(resolve, 3000));
+            await sleep(1500);
 
-            // 2. Chọc vào nội dung để tìm nút có chữ "Bỏ qua"
             const clickResult = await page.evaluate((popoverId) => {
                 const popover = document.querySelector(popoverId);
                 if (!popover) return { success: false, reason: 'Không tìm thấy popover' };
 
-                // Lấy tất cả các nút bấm có thể click được trong footer điều hướng
                 const buttons = popover.querySelectorAll('.driver-popover-navigation-btns button');
                 
                 for (let btn of buttons) {
                     const btnText = btn.textContent.trim();
-                    
-                    // Nếu tìm thấy nút chứa chữ "Bỏ qua" và nút đó KHÔNG bị disabled
-                    if (btnText === 'Bỏ qua' && !btn.disabled) {
-                        btn.click(); // Click bằng JS thuần
+                    if ((btnText === 'Bỏ qua' || btnText.toLowerCase().includes('skip')) && !btn.disabled) {
+                        btn.click();
                         return { success: true, text: btnText, className: btn.className };
                     }
                 }
@@ -101,14 +97,13 @@ async function skipVantageGuides(page, maxSteps = 3) {
             }, popoverSelector);
 
             if (clickResult.success) {
-                console.log(`⏭️ Đã click nút "${clickResult.text}" (Class: ${clickResult.className.split(' ')[0]}) ở lần quét thứ ${i + 1}`);
+                console.log(`⏭️ Đã click nút "${clickResult.text}" ở lần quét thứ ${i + 1}`);
             } else {
                 console.log(`⚠️ ${clickResult.reason}`);
                 break;
             }
 
-            // Đợi 2 giây để popup đóng hẳn và DOM ổn định trước khi quét lượt tiếp theo
-            await new Promise(resolve => setTimeout(resolve, 2000));
+            await sleep(2000);
             
         } catch (error) {
             console.log('ℹ️ Hoàn thành: Không còn popover hướng dẫn nào xuất hiện nữa.');
@@ -117,189 +112,175 @@ async function skipVantageGuides(page, maxSteps = 3) {
     }
 }
 
-/* ================= SAFE GOTO ================= */
-async function safeGotoUntilLoginPageReady(page, url, maxRetry = 15) {
-    for (let attempt = 1; attempt <= maxRetry; attempt++) {
-        console.log(`🌐 Load trang (lần ${attempt})`);
+async function closeAdPopup(page) {
+    const closeSelector = '.bannerContainer [data-testid="closeImg"]';
 
-        try {
-            await page.goto(url, {
-                waitUntil: 'domcontentloaded', 
-                timeout: 90000,
-            });
-
-            console.log('⏳ Đang đợi màn hình xác minh bảo mật tự tính toán...');
-            await sleep(7000); 
-
-            // Kiểm tra xem trang có sẵn nút applyRebate không (đã login sẵn)
-            const isAlreadyLoggedIn = await page.$('[data-testid="applyRebate"]');
-            if (isAlreadyLoggedIn) {
-                console.log('🎉 Phát hiện trang đã đăng nhập sẵn từ trước!');
-                return true;
-            }
-
-            // Nếu chưa login sẵn, đợi logo của trang login xuất hiện
-            await page.waitForSelector(
-                'div.login-logo-wrapper img',
-                { timeout: 15000 }
-            );
-
-            console.log('✅ Trang login Vantage load thành công (logo đã xuất hiện)');
-            return true;
-
-        } catch (err) {
-            console.error(`⚠️ Trang chưa sẵn sàng hoặc vướng bảo mật: ${err.message}`);
-
-            if (attempt === maxRetry) {
-                throw new Error(
-                    '❌ Không load được trang login Vantage sau nhiều lần thử do kẹt Cloudflare'
-                );
-            }
-
-            await sleep(5000);
-
-            try {
-                console.log('🔄 Đang thử reload lại trang...');
-                await page.reload({
-                    waitUntil: 'domcontentloaded',
-                    timeout: 60000
-                });
-            } catch {}
+    try {
+        await page.waitForSelector(closeSelector, {
+            visible: true,
+            timeout: 5000,
+        });
+    } catch (error) {
+        if (error.name === 'TimeoutError') {
+            console.log('ℹ️ Không có popup quảng cáo xuất hiện trong 5 giây');
+            return;
         }
+
+        throw error;
     }
+
+    await page.click(closeSelector);
+
+    await page.waitForSelector(closeSelector, {
+        hidden: true,
+        timeout: 5000,
+    });
+
+    console.log('✅ Đã đóng popup quảng cáo');
+}
+
+async function closeNoticePopup(page) {
+    const popupSelector = '.notice-dialog';
+    const closeSelector = '.notice-dialog button[aria-label="Close"]';
+
+    try {
+        await page.waitForSelector(closeSelector, {
+            visible: true,
+            timeout: 5000,
+        });
+    } catch (error) {
+        if (error.name === 'TimeoutError') {
+            console.log('ℹ️ Không có popup thông báo xuất hiện trong 5 giây');
+            return;
+        }
+
+        throw error;
+    }
+
+    await page.click(closeSelector);
+
+    await page.waitForSelector(popupSelector, {
+        hidden: true,
+        timeout: 5000,
+    });
+
+    console.log('✅ Đã đóng popup thông báo Vantage');
 }
 
 
-/* ================= LOGIN ================= */
 async function loginVantage(page) {
-
-    // ✅ ÉP NGÔN NGỮ TIẾNG VIỆT
     await page.setExtraHTTPHeaders({
         'Accept-Language': 'vi-VN,vi;q=0.9'
     });
-
-    // 1️⃣ Load trang tổng quát (hoặc kiểm tra tab hiện tại)
-    await safeGotoUntilLoginPageReady(page, TARGET_URL, 10);
-
-    await sleep(3000);
-
-    // 🌟 ĐIỀU KIỆN KIỂM TRA MỚI: Thử tìm nút Yêu cầu chiết khấu (applyRebate) ngay lập tức
-    console.log('🔍 Kiểm tra trạng thái đăng nhập...');
-    const hasApplyRebateBtn = await page.$('[data-testid="applyRebate"]');
-
-    if (hasApplyRebateBtn) {
-        console.log('✅ Trình duyệt đã ở trạng thái đăng nhập thành công. Bỏ qua bước login!');
-    } else if (page.url().includes(LOGIN_KEYWORD)) {
-        // 2️⃣ Nếu chưa login (URL chứa /login và không có nút applyRebate) → Thực hiện login mới
-        console.log('🔐 Không tìm thấy nút chiết khấu, tiến hành hành trình login mới...');
-
-        await sleep(5000);
-
-        await page.waitForSelector('input[data-testid="userName_login"]', {
-            visible: true
-        });
-
-        await page.type(
-            'input[data-testid="userName_login"]',
-            process.env.VANTAGE_EMAIL,
-            { delay: 50 }
-        );
-
-        await page.type(
-            'input[data-testid="password_login"]',
-            process.env.VANTAGE_PASSWORD,
-            { delay: 50 }
-        );
-
-        await sleep(2000);
-
-        // --- CLICK THỬ LẠI TỐI ĐA 5 LẦN ---
-        console.log('🔐 Bắt đầu nhấn nút đăng nhập...');
-        
-        const MAX_RETRIES = 5; 
-        let isNavigated = false;
-
-        for (let attempt = 1; attempt <= MAX_RETRIES; attempt++) {
-            try {
-                console.log(`👉 Click nút Login lần thứ ${attempt}/${MAX_RETRIES}...`);
-                
-                await page.click('button[data-testid="login"]');
-
-                // Đợi xem URL có thay đổi mất chữ /login hoặc xuất hiện nút applyRebate không
-                await page.waitForFunction(
-                    (keyword) => !window.location.href.includes(keyword) || !!document.querySelector('[data-testid="applyRebate"]'),
-                    { timeout: 7000 },
-                    LOGIN_KEYWORD
-                );
-
-                console.log('🎉 Đã vượt qua màn hình đăng nhập!');
-                isNavigated = true;
-                break; 
-
-            } catch (err) {
-                console.warn(`⚠️ Lần click thứ ${attempt} thất bại hoặc trang chưa kịp chuyển hướng. Chờ chút...`);
-                
-                // Double check lại trạng thái nút và URL thực tế
-                const checkBtn = await page.$('[data-testid="applyRebate"]');
-                if (!page.url().includes(LOGIN_KEYWORD) || checkBtn) {
-                    console.log('🎉 Phát hiện trạng thái đã đổi, dừng thử lại.');
-                    isNavigated = true;
-                    break;
-                }
-
-                if (attempt < MAX_RETRIES) {
-                    await sleep(1500); 
-                }
+    for (let attempt = 1; attempt <= 3; attempt++) {
+        try {
+            await page.goto(TARGET_URL, { waitUntil: 'domcontentloaded', timeout: 60000 });
+            break;
+        } catch (error) {
+            if (!error.message.includes('net::ERR_NAME_NOT_RESOLVED')) throw error;
+            if (attempt === 3) {
+                throw new Error(`Chrome không phân giải được ${new URL(TARGET_URL).hostname} sau 3 lần thử. Hãy mở địa chỉ portal trong cùng cửa sổ Chrome và thử lại.`, { cause: error });
             }
+            console.warn(`Lỗi DNS khi mở Vantage, thử lại (${attempt}/3).`);
+            await sleep(2000 * attempt);
         }
-
-        if (!isNavigated) {
-            throw new Error('❌ Đã thử click Login 5 lần nhưng trang web không phản hồi hoặc không chuyển hướng.');
-        }
-
-        console.log('✅ Thủ tục đăng nhập hoàn tất!');
     }
 
-    await sleep(3000);
+    const loginSelector = 'div[data-testid="userName_login"] input';
+    const dashboardSelector = '[data-testid="applyRebate"]';
+    console.log('Đang chờ trang Vantage. Nếu Chrome yêu cầu xác minh, hãy hoàn tất trong tab Vantage.');
 
-    // 3️⃣ Xử lý Guide (Nếu có)
+    const ready = await page.waitForFunction(
+        (login, dashboard) => {
+            if (document.querySelector(dashboard)) return 'dashboard';
+            if (document.querySelector(login)) return 'login';
+            return false;
+        },
+        { timeout: 120000 },
+        loginSelector,
+        dashboardSelector
+    );
+    const state = await ready.jsonValue();
+    await ready.dispose();
+
+    if (state === 'login') {
+        const email = process.env.VANTAGE_EMAIL;
+        const password = process.env.VANTAGE_PASSWORD;
+        if (email && password && page.url().includes(LOGIN_KEYWORD)) {
+            const userInput = await page.waitForSelector(loginSelector, { visible: true });
+            await userInput.click({ clickCount: 3 });
+            await userInput.type(email, { delay: 50 });
+
+            const passInput = await page.waitForSelector('div[data-testid="password_login"] input', { visible: true });
+            await passInput.click({ clickCount: 3 });
+            await passInput.type(password, { delay: 50 });
+            await page.click('button[data-testid="login"]');
+        }
+        await page.waitForSelector(dashboardSelector, { timeout: 120000 });
+    }
+
+    await sleep(4000);
+
+    // 3️⃣ Skip guide
     await skipVantageGuides(page, 3);
 
-    // 4️⃣ Đóng popup bất ngờ bằng phím ESC
+    // 4️⃣ Đóng popup bằng ESC
+    try {
+        await page.keyboard.press('Escape');
+    } catch {}
+
+    await sleep(3000);
+
+    // 4️⃣ Đóng popup bằng ESC
     try {
         await page.keyboard.press('Escape');
     } catch {}
 
     await sleep(2000);
 
+    // 5️⃣ Click vào vùng trống để đóng popup còn sót
+    await page.evaluate(() => {
+        const points = [
+            [12, 12],
+            [window.innerWidth - 13, 12],
+            [12, window.innerHeight - 13],
+            [window.innerWidth - 13, window.innerHeight - 13],
+        ];
+    
+        for (const [x, y] of points) {
+            const target = document.elementFromPoint(x, y);
+    
+            // Chỉ click khi điểm đó thực sự nằm trên nền trang.
+            if (target === document.body || target === document.documentElement) {
+                return { x, y };
+            }
+        }
+    
+        return null;
+    }).then(async (point) => {
+        if (point) await page.mouse.click(point.x, point.y);
+        if (point) await page.mouse.click(point.x, point.y);
+        if (point) await page.mouse.click(point.x, point.y);
+    });
+
+    await closeNoticePopup(page);
+
+    await closeAdPopup(page);
+    
     await switchToVietnamese(page);
 
-    // 5️⃣ Thực hiện Click "Yêu cầu chiết khấu" và tiếp tục tiến trình
+    // 5️⃣ Click "Yêu cầu chiết khấu"
     try {
         const applyBtn = await page.waitForSelector(
             '[data-testid="applyRebate"]',
-            { visible: true, timeout: 15000 }
+            { visible: true, timeout: 10000 }
         );
 
-        await applyBtn.evaluate(el =>
-            el.scrollIntoView({ block: 'center' })
-        );
+        await applyBtn.evaluate(el => el.scrollIntoView({ block: 'center' }));
+        await sleep(1000);
 
-        await sleep(1500);
-
-        const box = await applyBtn.boundingBox();
-        if (!box) throw new Error('Không lấy được boundingBox của nút chiết khấu');
-
-        await page.mouse.move(
-            box.x + box.width / 2,
-            box.y + box.height / 2
-        );
-        await page.mouse.click(
-            box.x + box.width / 2,
-            box.y + box.height / 2
-        );
-
-        console.log('✅ Đã click thành công nút "Yêu cầu chiết khấu"');
+        await applyBtn.click();
+        console.log('✅ Đã click "Yêu cầu chiết khấu"');
     } catch (err) {
         console.error('❌ Không click được "Yêu cầu chiết khấu":', err.message);
     }

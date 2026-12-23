@@ -151,13 +151,15 @@ async function upsertReplaceAccount(account, accountReplace) {
 async function insertCustomerIfNotExists(uid, exchange = 'Vantage') {
     const conn = await pool.getConnection();
     try {
-        await conn.execute(
+        const [result] = await conn.execute(
             `
             INSERT IGNORE INTO customers (uid, exchange)
             VALUES (?, ?)
             `,
             [uid, exchange]
         );
+        
+        return result.affectedRows === 1;
     } finally {
         conn.release();
     }

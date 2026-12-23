@@ -22,6 +22,10 @@ const DATA_DIR = path.join(__dirname, 'vantage_data');
 
 /* ================= HELPERS ================= */
 
+function normalizeAccount(value) {
+    return String(value ?? '').trim();
+}
+
 function sleep(ms) {
     return new Promise(resolve => setTimeout(resolve, ms));
 }
@@ -70,10 +74,17 @@ async function processRebate() {
 
     /* ===== LOAD DATA 1 LẦN ===== */
 
-    const replaceMap = await getAllReplaceAccounts();
+    const rawReplaceMap = await getAllReplaceAccounts();
+    const replaceMap = new Map(
+        [...rawReplaceMap].map(([source, target]) => [
+            normalizeAccount(source),
+            normalizeAccount(target)
+        ])
+    );
     console.log(`📘 Đã load ${replaceMap.size} mapping account_replace`);
 
-    const customerUIDSet = await getAllCustomerUIDsByExchange('Vantage');
+    const rawCustomerUIDs = await getAllCustomerUIDsByExchange('Vantage');
+    const customerUIDSet = new Set([...rawCustomerUIDs].map(normalizeAccount));
     console.log(`👥 Loaded ${customerUIDSet.size} customers từ DB`);
 
     /* ===== READ EXCEL ===== */
@@ -93,9 +104,10 @@ async function processRebate() {
     for (let i = 1; i < rows.length; i++) {
         const row = rows[i];
 
-        const account = String(row[2] || '').trim();   // C
+        const account = normalizeAccount(row[2]);   // C
         const volume = Number(row[4] || 0);            // E
-        const lotType = String(row[5] || '').trim();   // F
+        const lotType = String(row[5] ?? '').trim().normalize('NFC').toLowerCase(); // F
+        const isMicro = lotType === 'micro' || lotType === 'lot siêu nhỏ';
         const commission = Number(row[8] || 0);        // I
 
         if (!account || commission === 0) continue;
@@ -107,7 +119,7 @@ async function processRebate() {
 
         /* ================= MICRO (CENT) ================= */
 
-        if (lotType === 'Micro') {
+        if (isMicro) {
             const mappedAccount = replaceMap.get(account);
 
             // ❌ CHƯA MAP

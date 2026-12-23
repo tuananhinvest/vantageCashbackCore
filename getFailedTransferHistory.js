@@ -1,7 +1,5 @@
+const { openChromeSession } = require('./chromeSession');
 // checkFailedTransferHistory.js
-const puppeteer = require('puppeteer-extra');
-const StealthPlugin = require('puppeteer-extra-plugin-stealth');
-puppeteer.use(StealthPlugin());
 const fs = require('fs');
 const path = require('path');
 require('dotenv').config();
@@ -24,21 +22,7 @@ function getTodayVN() {
 }
 
 async function checkFailedTransferHistory() {
-    const browser = await puppeteer.launch({
-            headless: false, // Bắt buộc phải để false khi vượt Cloudflare
-            defaultViewport: null,
-            args: [
-                "--no-sandbox",
-                "--disable-setuid-sandbox",
-                "--start-maximized",
-                // Thêm các cờ giúp giảm tỷ lệ bị Cloudflare nghi ngờ
-                "--disable-blink-features=AutomationControlled", 
-                "--lang=vi-VN,vi"
-            ],
-        });
-
-    const page = await browser.newPage();
-    page.setDefaultTimeout(60000);
+    let session;
 
     const today = getTodayVN();
 
@@ -53,6 +37,9 @@ async function checkFailedTransferHistory() {
     let csvPath = null;
 
     try {
+        session = await openChromeSession();
+        const { page } = session;
+        page.setDefaultTimeout(60000);
         /* ================= LOGIN ================= */
         await loginVantage(page);
 
@@ -170,7 +157,7 @@ async function checkFailedTransferHistory() {
         console.error('❌ checkFailedTransferHistory error:', err);
         throw err;
     } finally {
-        await browser.close();
+        await session?.release();
     }
 }
 

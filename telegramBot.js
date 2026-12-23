@@ -8,7 +8,7 @@ const { isUserAllowed } = require('./userAccess');
 const { startRebateTransfer, startRebateTransferSingle } = require('./transferController');
 const { checkFailedTransferHistory } = require('./getFailedTransferHistory');
 const { startRebateTransferReject } = require('./transferRejectedController');
-const { syncVantageCustomers } = require('./getUID');
+const { syncVantageCustomers, CentAccountMapping } = require('./getUID');
 const { runGetRebate } = require('./main');
 
 function getTodayString() {
@@ -206,6 +206,7 @@ bot.onText(/\/getuser/, async (msg) => {
 
     try {
         const result = await syncVantageCustomers();
+        await CentAccountMapping();
 
         //await bot.sendMessage(
         //    chatId,

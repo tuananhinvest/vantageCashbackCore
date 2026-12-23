@@ -1,5 +1,5 @@
+const { openChromeSession } = require('./chromeSession');
 // transferController.js
-const puppeteer = require('puppeteer');
 const path = require('path');
 const fs = require('fs');
 const { getBotInstance } = require('./telegramBotInstance');
@@ -56,15 +56,11 @@ async function startRebateTransferReject(chatId) {
         );
     }
 
-    const browser = await puppeteer.launch({
-        headless: false,
-        defaultViewport: null,
-        args: ['--start-maximized', '--no-sandbox']
-    });
-
-    const page = await browser.newPage();
+    let session;
 
     try {
+        session = await openChromeSession();
+        const { page } = session;
         // ===== 1. LOGIN =====
         await loginVantage(page);
 
@@ -90,6 +86,7 @@ async function startRebateTransferReject(chatId) {
             '✅ *Đã submit hoàn tiền cho các lệnh TỪ CHỐI*',
             { parse_mode: 'Markdown' }
         );
+        await sleep(15000);
 
     } catch (err) {
         console.error('❌ Lỗi hoàn tiền TỪ CHỐI:', err.message);
@@ -101,10 +98,9 @@ async function startRebateTransferReject(chatId) {
         );
 
         throw err;
+    } finally {
+        await session?.release();
     }
-
-    await sleep(15000);
-    await browser.close();
 }
 
 module.exports = {

@@ -1,4 +1,4 @@
-const puppeteer = require('puppeteer-core'); // Chuyển sang dùng puppeteer-core để kết nối trình duyệt ngoài
+const { openChromeSession } = require('./chromeSession');
 const fs = require('fs');
 const path = require('path');
 const os = require('os');
@@ -7,7 +7,7 @@ require('dotenv').config();
 const cron = require('node-cron');
 
 const { loginVantage } = require('./loginVantage');
-const { insertCustomerIfNotExists, upsertReplaceAccount, deleteCentAccount } = require('./db');
+const { insertCustomerIfNotExists, getAllReplaceAccounts, upsertReplaceAccount } = require('./db');
 const { sendMessage } = require('./telegramAPI');
 
 const USER_ID = process.env.TELEGRAM_ID;
@@ -17,31 +17,121 @@ function sleep(ms) {
     return new Promise(resolve => setTimeout(resolve, ms));
 }
 
+/* ================= GUIDE ================= */
+async function skipVantageGuides(page, maxSteps = 3) {
+    console.log('🧭 Kiểm tra và xử lý gợi ý hướng dẫn Vantage...');
+
+    for (let i = 0; i < maxSteps; i++) {
+        try {
+            const popoverSelector = '#driver-popover-content';
+            
+            // Hạ timeout xuống 5s tránh bị treo lâu nếu không có popover
+            await page.waitForSelector(popoverSelector, {
+                timeout: 5000,
+                visible: true
+            });
+
+            await sleep(1500);
+
+            const clickResult = await page.evaluate((popoverId) => {
+                const popover = document.querySelector(popoverId);
+                if (!popover) return { success: false, reason: 'Không tìm thấy popover' };
+
+                const buttons = popover.querySelectorAll('.driver-popover-navigation-btns button');
+                
+                for (let btn of buttons) {
+                    const btnText = btn.textContent.trim();
+                    if ((btnText === 'Bỏ qua' || btnText.toLowerCase().includes('skip')) && !btn.disabled) {
+                        btn.click();
+                        return { success: true, text: btnText, className: btn.className };
+                    }
+                }
+                
+                return { success: false, reason: 'Không tìm thấy nút "Bỏ qua" khả dụng' };
+            }, popoverSelector);
+
+            if (clickResult.success) {
+                console.log(`⏭️ Đã click nút "${clickResult.text}" ở lần quét thứ ${i + 1}`);
+            } else {
+                console.log(`⚠️ ${clickResult.reason}`);
+                break;
+            }
+
+            await sleep(2000);
+            
+        } catch (error) {
+            console.log('ℹ️ Hoàn thành: Không còn popover hướng dẫn nào xuất hiện nữa.');
+            break;
+        }
+    }
+}
+
+async function closeAdPopup(page) {
+    const closeSelector = '.bannerContainer [data-testid="closeImg"]';
+
+    try {
+        await page.waitForSelector(closeSelector, {
+            visible: true,
+            timeout: 5000,
+        });
+    } catch (error) {
+        if (error.name === 'TimeoutError') {
+            console.log('ℹ️ Không có popup quảng cáo xuất hiện trong 5 giây');
+            return;
+        }
+
+        throw error;
+    }
+
+    await page.click(closeSelector);
+
+    await page.waitForSelector(closeSelector, {
+        hidden: true,
+        timeout: 5000,
+    });
+
+    console.log('✅ Đã đóng popup quảng cáo');
+}
+
+async function closeNoticePopup(page) {
+    const popupSelector = '.notice-dialog';
+    const closeSelector = '.notice-dialog button[aria-label="Close"]';
+
+    try {
+        await page.waitForSelector(closeSelector, {
+            visible: true,
+            timeout: 5000,
+        });
+    } catch (error) {
+        if (error.name === 'TimeoutError') {
+            console.log('ℹ️ Không có popup thông báo xuất hiện trong 5 giây');
+            return;
+        }
+
+        throw error;
+    }
+
+    await page.click(closeSelector);
+
+    await page.waitForSelector(popupSelector, {
+        hidden: true,
+        timeout: 5000,
+    });
+
+    console.log('✅ Đã đóng popup thông báo Vantage');
+}
+
 /* ================= CORE ================= */
 
 async function syncVantageCustomers() {
-    console.log('🚀 Bắt đầu kết nối vào Google Chrome thật (Cổng 9222)...');
+    console.log('🚀 Bắt đầu sync customers Vantage');
 
-    let browser;
+    let session;
+
+
     try {
-        const browserURL = 'http://127.0.0.1:9222';
-        
-        // Kết nối vào Chrome đang mở sẵn qua cổng Debug
-        browser = await puppeteer.connect({ 
-            browserURL, 
-            defaultViewport: null 
-        });
-
-        const pages = await browser.pages();
-        // Ưu tiên dùng tab đang mở sẵn, nếu không có thì tạo tab mới
-        const page = pages.length ? pages[0] : await browser.newPage();
-
-        // Ép các thông số ngôn ngữ giống như cấu hình cũ của bạn
-        await page.setExtraHTTPHeaders({
-            'Accept-Language': 'vi-VN,vi;q=0.9,en-US;q=0.8,en;q=0.7',
-        });
-        try { await page.emulateTimezone('Asia/Ho_Chi_Minh'); } catch {}
-
+        session = await openChromeSession();
+        const { page } = session;
         //await sendMessage(USER_ID, '🔄 Bắt đầu đồng bộ tài khoản Vantage');
 
         /* 1️⃣ LOGIN */
@@ -50,57 +140,90 @@ async function syncVantageCustomers() {
 
         /* 2️⃣ VÀO TRANG IB ACCOUNTS */
         await page.goto(TARGET_URL, {
-            waitUntil: 'domcontentloaded', // Đổi sang domcontentloaded để hạn chế đứng đợi quá lâu khi qua Chrome thật
+            waitUntil: 'networkidle2',
             timeout: 120000
         });
 
-        await sleep(5000);
+        //Skip guide
+        await sleep(3000);
+        await skipVantageGuides(page, 3);
+        await closeAdPopup(page);
+        await closeNoticePopup(page);
+        await closeAdPopup(page);
+
+        // Đóng popup bằng ESC
+        await sleep(3000);
+        try {
+            await page.keyboard.press('Escape');
+        } catch {}
+
+        // Đóng popup bằng ESC
+        await sleep(3000);
+        try {
+            await page.keyboard.press('Escape');
+        } catch {}
+
+        try {
+        await page.keyboard.press('Escape');
+    } catch {}
+
+    await sleep(3000);
+
 
         /* 3️⃣ CLICK DOWNLOAD */
-        console.log('⬇️ Đang tải file danh sách tài khoản...');
+        const downloadDir = path.join(os.homedir(), 'Downloads');
+        fs.mkdirSync(downloadDir, { recursive: true });
 
-        await page.evaluate(() => {
-            const btn = document.querySelector('.ht-icon-download');
-            if (!btn) {
-                throw new Error('Không tìm thấy nút download');
-            }
-
-            btn.scrollIntoView({ block: 'center' });
-
-            ['pointerdown', 'mousedown', 'mouseup', 'click'].forEach(type => {
-                btn.dispatchEvent(
-                    new MouseEvent(type, {
-                        bubbles: true,
-                        cancelable: true,
-                        view: window
-                    })
-                );
-            });
+        const downloadSelector =
+            'button[data-testid="download-button"]' +
+            ':not(:disabled):not([aria-disabled="true"]):not([aria-busy="true"])';
+        
+        await page.browserContext().setDownloadBehavior({
+            policy: 'allow',
+            downloadPath: downloadDir,
         });
-
-        await sleep(10000); // Tăng lên 10 giây để đảm bảo Chrome thật tải file về thư mục Downloads xong hoàn toàn
-
-        /* 4️⃣ LẤY FILE EXCEL MỚI NHẤT */
-        const DOWNLOAD_DIR = path.join(os.homedir(), 'Downloads');
-
-        const files = fs.readdirSync(DOWNLOAD_DIR)
-            .filter(f =>
-                f.endsWith('.xlsx') &&
-                !f.endsWith('.crdownload')
-            )
-            .map(name => ({
-                name,
-                fullPath: path.join(DOWNLOAD_DIR, name),
-                time: fs.statSync(path.join(DOWNLOAD_DIR, name)).mtime.getTime()
-            }))
-            .sort((a, b) => b.time - a.time);
-
-        if (!files.length) {
-            throw new Error('Không tìm thấy file Excel sau khi tải');
+        
+        await page.waitForSelector(downloadSelector, {
+            visible: true,
+            timeout: 30_000,
+        });
+        
+        const existingFiles = new Set(
+            fs.readdirSync(downloadDir).map(name => name.toLowerCase())
+        );
+        
+        await page.click(downloadSelector);
+        console.log('Đã click Downloads, đang chờ file Excel mới...');
+        
+        const deadline = Date.now() + 60_000;
+        let excelPath;
+        
+        while (Date.now() < deadline) {
+            const newFiles = fs.readdirSync(downloadDir, { withFileTypes: true })
+                .filter(entry =>
+                    entry.isFile() &&
+                    /\.xlsx$/i.test(entry.name) &&
+                    !existingFiles.has(entry.name.toLowerCase())
+                );
+        
+            if (newFiles.length > 1) {
+                throw new Error('Có nhiều file Excel mới trong Downloads, không xác định được file Vantage');
+            }
+        
+            if (newFiles.length === 1) {
+                excelPath = path.join(downloadDir, newFiles[0].name);
+                break;
+            }
+        
+            await sleep(500);
         }
-
-        const excelPath = files[0].fullPath;
-        console.log('📄 File tải về:', files[0].name);
+        
+        if (!excelPath) {
+            throw new Error(`Đã click Downloads nhưng sau 60 giây chưa có file .xlsx mới trong ${downloadDir}`);
+        }
+        
+        console.log('📄 File tải về:', path.basename(excelPath));
+        
 
         /* 5️⃣ ĐỌC FILE & INSERT DB */
         const wb = XLSX.readFile(excelPath);
@@ -108,30 +231,33 @@ async function syncVantageCustomers() {
         const rows = XLSX.utils.sheet_to_json(sheet, { header: 1 });
 
         let inserted = 0;
+        let skipped = 0;
 
         for (let i = 1; i < rows.length; i++) {
-            const uid = String(rows[i][2] || '').trim(); // C
-
+            const uid = String(rows[i][2] ?? '').trim();
             if (!uid) continue;
 
-            await insertCustomerIfNotExists(uid, 'Vantage');
-            inserted++;
+            const wasInserted = await insertCustomerIfNotExists(uid, 'Vantage');
+
+            if (wasInserted) {
+                inserted++;
+                console.log(`✅ INSERT thành công | Vantage | UID: ${uid}`);
+            } else {
+                skipped++;
+            }
         }
 
-        console.log(`✅ Đã xử lý ${inserted} tài khoản`);
+        const summary = `Vantage | Thêm mới: ${inserted} | Bỏ qua: ${skipped}`;
+        console.log(summary);
+        await sendMessage(USER_ID, summary);
         await sendMessage(USER_ID, `✅ Đồng bộ xong ${inserted} tài khoản Vantage`);
 
     } catch (err) {
         console.error('❌ Lỗi syncVantageCustomers:', err.message);
-        await sendMessage(USER_ID, `❌ Lỗi khi đồng bộ tài khoản Vantage: ${err.message}`);
+        await sendMessage(USER_ID, '❌ Lỗi khi đồng bộ tài khoản Vantage');
         throw err;
     } finally {
-        await sleep(5000);
-        // ⚠️ Dùng browser.disconnect() thay vì browser.close() để không làm tắt mất Chrome thật bạn đang dùng.
-        if (browser) {
-            await browser.disconnect();
-            console.log('🔌 Đã ngắt kết nối cổng Debug. Giữ nguyên Chrome.');
-        }
+        await session?.release();
     }
 }
 
@@ -152,7 +278,7 @@ async function runCentAccountMapping() {
 
     if (!files.length) {
         console.log('⚠️ Không có file Excel để scan Cent');
-        return;
+        return 0;
     }
 
     const excelPath = files[0].fullPath;
@@ -168,106 +294,75 @@ async function runCentAccountMapping() {
         USER_ID,
         `✅ Tìm và thay thế được ${totalMapped} tài khoản Standard STP Cent`
     );
+    return totalMapped;
 }
 
 
 /* ================= FIND & MAP CENT (USC) ================= */
 
-function isWithinLastNDays(dateStr, days = 2) {
-    if (!dateStr) return false;
-
-    const created = new Date(dateStr);
-    const now = new Date();
-    const diffDays = (now - created) / (1000 * 60 * 60 * 24);
-
-    return diffDays <= days;
-}
-
 async function CentAccountMapping(rows) {
-    console.log('🔍 Dò tất cả tài khoản của user mới (2 ngày gần nhất)');
-
-    const recentUsers = new Set();
-    const userMap = new Map();
-
-    // 1️⃣ TÌM USER TẠO TRONG 2 NGÀY
-    for (let i = 1; i < rows.length; i++) {
-        const createdAt = rows[i][0];              // A
-        const userId = String(rows[i][1] || '').trim(); // B
-
-        if (!userId) continue;
-
-        if (isWithinLastNDays(createdAt, 2)) {
-            recentUsers.add(userId);
-        }
+    if (rows === undefined) return runCentAccountMapping();
+    if (!Array.isArray(rows)) {
+        throw new TypeError('CentAccountMapping expects an array of Excel rows');
     }
 
-    if (recentUsers.size === 0) {
-        console.log('⚠️ Không có user mới trong 2 ngày');
-        return 0;
-    }
+    const latestUsdByUser = new Map();
+    const centAccounts = [];
 
-    console.log(`🆕 Tìm thấy ${recentUsers.size} user mới`);
+    for (const row of rows.slice(1)) {
+        const userId = String(row[1] ?? '').trim();  // B
+        const account = String(row[2] ?? '').trim(); // C
+        const currency = String(row[9] ?? '').trim().toUpperCase(); // J
+        if (!userId || !account) continue;
 
-    // 2️⃣ GOM TẤT CẢ ACCOUNT CỦA CÁC USER ĐÓ
-    for (let i = 1; i < rows.length; i++) {
-        const userId = String(rows[i][1] || '').trim();
-        const account = String(rows[i][2] || '').trim();
-        const currency = String(rows[i][9] || '').trim();
-
-        if (!userId || !account || !currency) continue;
-        if (!recentUsers.has(userId)) continue;
-
-        if (!userMap.has(userId)) {
-            userMap.set(userId, {
-                usdAccounts: [],
-                uscAccounts: []
-            });
+        if (currency === 'USC') {
+            centAccounts.push({ userId, account });
         }
 
         if (currency === 'USD') {
-            userMap.get(userId).usdAccounts.push(account);
-        }
+            const date = row[0]; // A
+            const createdAt = typeof date === 'number'
+                ? (date - 25569) * 86400000 // Excel serial date
+                : Date.parse(date);
+            if (!Number.isFinite(createdAt)) continue;
 
-        if (currency === 'USC') {
-            userMap.get(userId).uscAccounts.push(account);
+            const latest = latestUsdByUser.get(userId);
+            if (!latest || createdAt > latest.createdAt) {
+                latestUsdByUser.set(userId, { account, createdAt });
+            }
         }
     }
 
-    // 3️⃣ MAP USC → USD + XOÁ CENT
+    if (!centAccounts.length) return 0;
+    const existingMappings = await getAllReplaceAccounts();
     let totalMapped = 0;
 
-    for (const [userId, data] of userMap.entries()) {
-        if (!data.usdAccounts.length || !data.uscAccounts.length) continue;
+    for (const { userId, account } of centAccounts) {
+        if (existingMappings.has(account)) continue;
 
-        const usdAccount = data.usdAccounts[0];
+        const usd = latestUsdByUser.get(userId);
+        if (!usd || usd.account === account) continue;
 
-        for (const uscAccount of data.uscAccounts) {
-            await upsertReplaceAccount(uscAccount, usdAccount);
-            await deleteCentAccount(uscAccount);
-
-            totalMapped++;
-
-            console.log(
-                `🔁 MAP USC → USD | User ${userId}: ${uscAccount} → ${usdAccount}`
-            );
-        }
+        await upsertReplaceAccount(account, usd.account);
+        existingMappings.set(account, usd.account);
+        totalMapped++;
+        console.log(`MAP USC -> USD | User ${userId}: ${account} -> ${usd.account}`);
     }
 
-    console.log(`✅ Hoàn tất xử lý ${totalMapped} tài khoản USC`);
     return totalMapped;
 }
 
 
-/* ================= CRON ================= */
-
 cron.schedule(
     '30 9 * * *',
     async () => {
-        console.log('⏰ Cron kích hoạt CentAccountMapping (09:30)');
+        console.log('⏰ Cron kích hoạt CentAccountMapping (09:15)');
         await runCentAccountMapping();
     },
     { timezone: 'Asia/Ho_Chi_Minh' }
 );
+
+/* ================= CRON ================= */
 
 cron.schedule(
     '15 9 * * *',
