@@ -13,6 +13,22 @@ function sleep(ms) {
     return new Promise(resolve => setTimeout(resolve, ms));
 }
 
+async function waitForTransferLoading(page, nextAction) {
+    try {
+        const ready = await page.waitForFunction(
+            () => !Array.from(document.querySelectorAll('.el-loading-spinner')).some(spinner =>
+                spinner.getClientRects().length > 0 &&
+                getComputedStyle(spinner).visibility === 'visible'
+            ),
+            { timeout: 60000 }
+        );
+        await ready.dispose();
+    } catch (error) {
+        if (error.name !== 'TimeoutError') throw error;
+        throw new Error(`Trang chuyển rebate vẫn đang tải sau 60 giây. Bot dừng trước khi ${nextAction}.`, { cause: error });
+    }
+}
+
 async function waitForOtpInput(page) {
     try {
         return await page.waitForSelector(OTP_INPUT_SELECTOR, { visible: true, timeout: 30000 });
@@ -136,36 +152,24 @@ async function transferRebate(page, csvPath) {
 
     await sleep(2000);
 
-    // ===== 1. CLICK TAB "CHUYỂN REBATE CHO NGƯỜI KHÁC" =====
-console.log('🧭 Đang chọn tab "Chuyển Rebate cho người khác"...');
-const clicked = await page.evaluate(() => {
-    const target = document.querySelector('[data-testid="ibTransferTabToOthers"]');
-    
-    if (!target) return false;
-
-    target.scrollIntoView({ block: 'center' });
-    target.click();
-    return true;
-});
-
-if (!clicked) {
-    throw new Error('❌ Không click được tab "Chuyển Rebate cho người khác"');
-}
-
-    console.log('✅ Đã click tab "Chuyển hoàn tiền cho người khác"');
+    console.log('Đang chọn tab Chuyển Rebate cho người khác');
+    await page.locator('[data-testid="ibTransferTabToOthers"]').setTimeout(15000).click();
+    console.log('Đã chuyển tab. Chờ 8 giây trước khi tải CSV.');
+    await sleep(8000);
 
     // ===== 2. UPLOAD FILE CSV =====
     if ((await fs.promises.stat(csvPath)).size === 0) {
         throw new Error('File CSV hoàn tiền đang trống.');
     }
 
-    const fileInput = await page.waitForSelector('input[type="file"][accept=".csv"]', {
+    const fileInput = await page.waitForSelector('input[type="file"][accept=".csv"]:not(:disabled)', {
         timeout: 15000
     });
     const confirmSelector = '[data-testid="ibBatchResultConfirm"]';
     const uploadErrorSelector = '.el-message--error, .el-notification.error, .el-notification:has(.el-notification__icon.el-icon-error)';
 
     try {
+        await waitForTransferLoading(page, 'tải CSV');
         await fileInput.uploadFile(csvPath);
     } finally {
         await fileInput.dispose();
@@ -179,13 +183,18 @@ if (!clicked) {
                 const isVisible = element =>
                     element.getClientRects().length > 0 &&
                     getComputedStyle(element).visibility === 'visible';
+                const pageText = document.body.innerText.normalize('NFC').replace(/\s+/g, ' ').toLowerCase();
+                const failureText = ['Tải lên hàng loạt thất bại', 'Batch upload failed', 'Bulk upload failed']
+                    .find(text => pageText.includes(text.toLowerCase()));
+                if (failureText) return failureText;
+
+                const uploadError = Array.from(document.querySelectorAll(errorSelector)).find(isVisible);
+                if (uploadError) return uploadError.textContent.trim() || 'Vantage báo lỗi khi xử lý CSV.';
+
                 const confirm = Array.from(document.querySelectorAll(confirmSelector)).find(
                     element => isVisible(element) && !element.matches(':disabled, [aria-disabled="true"]')
                 );
-                if (confirm) return confirm;
-
-                const uploadError = Array.from(document.querySelectorAll(errorSelector)).find(isVisible);
-                return uploadError ? (uploadError.textContent.trim() || 'Vantage báo lỗi khi xử lý CSV.') : false;
+                return confirm || false;
             },
             { timeout: 60000 },
             confirmSelector,
@@ -210,6 +219,7 @@ if (!clicked) {
     await sleep(3000);
 
     // ===== GỬI MÃ CODE =====
+    await waitForTransferLoading(page, 'bấm Gửi mã');
     console.log('Đang chờ nút Gửi mã khả dụng');
     try {
         await page.locator(OTP_SEND_SELECTOR).setTimeout(30000).click();
@@ -220,6 +230,7 @@ if (!clicked) {
 
     const otpInput = await waitForOtpInput(page);
     await otpInput.dispose();
+    await waitForTransferLoading(page, 'yêu cầu nhập OTP');
     console.log('Đã bấm Gửi mã và tìm thấy ô nhập OTP');
 
 }
