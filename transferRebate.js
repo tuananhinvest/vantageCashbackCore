@@ -62,53 +62,51 @@ async function inputVerificationCode(page, code) {
         { parse_mode: 'Markdown' }
     );
 
-    // ===== CLICK "TÔI ĐỒNG Ý" =====
-    console.log('☑️ Đang tick "Tôi đồng ý"...');
-    const agreeResult = await page.evaluate(() => {
-        const checkbox = document.querySelector('.ht-protocol__checkbox');
-        if (!checkbox) return 'NOT_FOUND';
-    
-        checkbox.scrollIntoView({ block: 'center' });
-    
-        // Click trực tiếp vào section checkbox
-        checkbox.click();
-        return 'CLICKED';
-    });
-    
-    if (agreeResult === 'NOT_FOUND') {
-        console.log('⚠️ Không tìm thấy checkbox "Tôi đồng ý", tiếp tục thử gửi...');
-    } else {
-        console.log('✅ Đã tick "Tôi đồng ý"');
+    await waitForTransferLoading(page, 'chọn Tôi đồng ý');
+    let agreement;
+    try {
+        agreement = await page.waitForFunction(() => {
+            const label = Array.from(document.querySelectorAll(
+                '.zeus-ht-ui-checkbox__label, .ht-protocol__checkbox'
+            )).find(element =>
+                element.textContent.trim().startsWith('Tôi đồng ý') &&
+                element.getClientRects().length > 0 &&
+                getComputedStyle(element).visibility === 'visible'
+            );
+            if (!label) return false;
+
+            const inner = label.closest('.zeus-ht-ui-checkbox__inner') || label;
+            const control = inner.closest('[role="checkbox"], button, label') || inner;
+            const nativeInput = control.querySelector('input[type="checkbox"]');
+            if (nativeInput?.disabled || control.matches(':disabled, [aria-disabled="true"]')) return false;
+            if (nativeInput?.checked || control.matches('[aria-checked="true"], [data-state="checked"]')) {
+                return 'already-checked';
+            }
+            return inner;
+        }, { timeout: 30000 });
+    } catch (error) {
+        if (error.name !== 'TimeoutError') throw error;
+        throw new Error('Không tìm thấy ô Tôi đồng ý khả dụng sau 30 giây. Bot dừng trước khi bấm Gửi.', { cause: error });
     }
 
-    // đợi Vue cập nhật nút submit
-    await sleep(1500);
-        
-    /* ================= CLICK NÚT GỬI ================= */
-    console.log('📨 Chuẩn bị click nút GỬI...');
-    const submitBtnSelector = '[data-testid="ibBatchSubmit"]';
-    
-    const submitWrapper = await page.waitForSelector(
-        submitBtnSelector,
-        { timeout: 15000 }
-    );
-    await sleep(500);
-    
-    const box = await submitWrapper.boundingBox();
-    
-    if (!box) {
-        throw new Error('❌ Không lấy được bounding box nút GỬI');
+    try {
+        const checkbox = agreement.asElement();
+        if (checkbox) await checkbox.click();
+        console.log('Đã chọn Tôi đồng ý');
+    } finally {
+        await agreement.dispose();
     }
-    
-    await page.mouse.move(
-        box.x + box.width / 2,
-        box.y + box.height / 2
-    );
-    
-    await page.mouse.down();
-    await page.mouse.up();
-    console.log('🚀 ĐÃ CLICK NÚT GỬI (native mouse)');
-    
+
+    await waitForTransferLoading(page, 'bấm Gửi');
+    const submitSelector = 'button[data-testid="ibBatchSubmit"]:not(:disabled):not([aria-disabled="true"]):not([aria-busy="true"])';
+    try {
+        await page.locator(submitSelector).setTimeout(30000).click();
+    } catch (error) {
+        if (error.name !== 'TimeoutError') throw error;
+        throw new Error('Nút Gửi chưa khả dụng sau 30 giây.', { cause: error });
+    }
+    console.log('Đã bấm Gửi');
+
     // đợi popup xác nhận render
     await sleep(2000);
     
@@ -220,12 +218,36 @@ async function transferRebate(page, csvPath) {
             console.error('Vantage báo lỗi khi xử lý CSV:', await result.jsonValue());
             throw new Error('Vantage báo lỗi khi xử lý CSV. Xem thông báo chi tiết trong cửa sổ chạy bot.');
         }
-        await confirmButton.click();
-        console.log('Đã bấm Đồng ý sau khi Vantage xử lý CSV');
+        const successButtonSelector =
+            '.zeus-ht-ui-modal-body:has(.ib-batch-result-modal__success) ' +
+            confirmSelector + ':not(:disabled):not([aria-disabled="true"]):not([aria-busy="true"])';
+        await waitForTransferLoading(page, 'bấm Đồng ý');
+        try {
+            await page.locator(successButtonSelector).setTimeout(30000).click();
+        } catch (error) {
+            if (error.name !== 'TimeoutError') throw error;
+            throw new Error('Vantage báo tải CSV thành công nhưng nút Đồng ý chưa khả dụng sau 30 giây.', { cause: error });
+        }
+        console.log('Đã bấm Đồng ý. Đang chờ hộp thoại kết quả đóng.');
     } finally {
         await result.dispose();
     }
-    await page.waitForSelector(confirmSelector, { hidden: true, timeout: 15000 });
+    try {
+        const closed = await page.waitForFunction(
+            () => !Array.from(document.querySelectorAll('.ib-batch-result-modal__success')).some(success => {
+                const dialog = success.closest('[role="dialog"]') || success.closest('.zeus-ht-ui-modal-body');
+                if (!dialog || dialog.closest('[aria-hidden="true"], [inert]')) return false;
+                return success.getClientRects().length > 0 &&
+                    getComputedStyle(success).visibility === 'visible' &&
+                    getComputedStyle(dialog).opacity !== '0';
+            }),
+            { timeout: 30000 }
+        );
+        await closed.dispose();
+    } catch (error) {
+        if (error.name !== 'TimeoutError') throw error;
+        throw new Error('Đã bấm Đồng ý nhưng hộp thoại tải CSV thành công chưa đóng sau 30 giây. Bot dừng trước khi gửi OTP.', { cause: error });
+    }
 
     // ===== GỬI MÃ CODE =====
     await waitForTransferLoading(page, 'bấm Gửi mã');
