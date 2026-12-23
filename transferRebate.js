@@ -107,37 +107,32 @@ async function inputVerificationCode(page, code) {
     }
     console.log('Đã bấm Gửi');
 
-    // đợi popup xác nhận render
-    await sleep(2000);
-    
-    console.log('⚠️ Đang xác nhận popup cuối...');
-    const confirmResult = await page.evaluate(() => {
-        const buttons = Array.from(
-            document.querySelectorAll('button.el-button.ht-dialog__primary-button')
-        );
-    
-        const confirmBtn = buttons.find(btn =>
-            btn.innerText.includes('XÁC NHẬN')
-        );
-    
-        if (!confirmBtn) return 'NOT_FOUND';
-    
-        confirmBtn.scrollIntoView({ block: 'center' });
-    
-        ['pointerdown', 'mousedown', 'mouseup', 'click'].forEach(type => {
-            confirmBtn.dispatchEvent(
-                new MouseEvent(type, {
-                    bubbles: true,
-                    cancelable: true,
-                    view: window
-                })
+    await waitForTransferLoading(page, 'đóng hộp thoại kết quả chuyển tiền');
+    let finalButton;
+    try {
+        finalButton = await page.waitForFunction(() => {
+            const buttons = document.querySelectorAll(
+                'button[data-testid="ibBatchResultConfirm"]:not(:disabled):not([aria-disabled="true"]):not([aria-busy="true"])'
             );
-        });
-    
-        return 'CLICKED';
-    });
-    
-    console.log('🎉 Đã xác nhận chuyển tiền');
+            return Array.from(buttons).find(button => {
+                const message = button.closest('.zeus-ht-ui-modal-body')
+                    ?.querySelector('.ib-batch-result-modal__success .ib-batch-result-modal__msg');
+                return message?.textContent.trim().normalize('NFC') === 'Yêu cầu chuyển tiền đã được gửi thành công.' &&
+                    button.getClientRects().length > 0 &&
+                    getComputedStyle(button).visibility === 'visible';
+            }) || false;
+        }, { timeout: 30000 });
+    } catch (error) {
+        if (error.name !== 'TimeoutError') throw error;
+        throw new Error('Đã bấm Gửi nhưng chưa thấy Vantage xác nhận yêu cầu chuyển tiền. Hãy kiểm tra lịch sử trước khi chạy lại.', { cause: error });
+    }
+
+    try {
+        await finalButton.asElement().click();
+        console.log('Vantage báo đã gửi yêu cầu chuyển tiền. Đã bấm Đồng ý để đóng hộp thoại.');
+    } finally {
+        await finalButton.dispose();
+    }
 }
 
 async function transferRebate(page, csvPath) {
