@@ -1,3 +1,4 @@
+const { closeVantagePopups } = require('./vantagePopups');
 const path = require('path');
 const fs = require('fs');
 const os = require('os');
@@ -149,6 +150,7 @@ async function executeGetRebateReport(page) {
     await gotoVantageWithRetry(page, TARGET_URL, 3, 180000);
 
     await skipVantageGuides(page, 3);
+    await closeVantagePopups(page);
 
     try {
         await page.keyboard.press('Escape');

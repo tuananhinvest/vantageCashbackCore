@@ -1,3 +1,4 @@
+const { closeVantagePopups } = require('./vantagePopups');
 const TARGET_URL = 'https://ibportal.vtg-mkt-apac.com/rebateTransfer';
 const fs = require('fs');
 const path = require('path');
@@ -116,6 +117,7 @@ async function transferRebate(page, csvPath) {
         waitUntil: 'networkidle2',
         timeout: 120000
     });
+    await closeVantagePopups(page);
 
     try {
         await page.keyboard.press('Escape');
