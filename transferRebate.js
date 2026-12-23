@@ -6,22 +6,32 @@ const path = require('path');
 require('dotenv').config();
 const { sendMessage } = require('./telegramAPI');
 const USER_ID = process.env.TELEGRAM_ID;
+const OTP_INPUT_SELECTOR = 'input:is(#ibVerificationCode, [data-testid="ib-otp-code"]):not(:disabled):not([readonly])';
+const OTP_SEND_SELECTOR = 'button[data-testid="ib-otp-send-btn"]:not(:disabled):not([aria-disabled="true"]):not([aria-busy="true"])';
 
 function sleep(ms) {
     return new Promise(resolve => setTimeout(resolve, ms));
 }
 
+async function waitForOtpInput(page) {
+    try {
+        return await page.waitForSelector(OTP_INPUT_SELECTOR, { visible: true, timeout: 30000 });
+    } catch (error) {
+        if (error.name !== 'TimeoutError') throw error;
+        throw new Error('Không tìm thấy ô nhập OTP khả dụng trên trang chuyển rebate sau 30 giây.', { cause: error });
+    }
+}
+
 async function inputVerificationCode(page, code) {
     console.log('⌨️ Đang nhập mã code xác minh');
 
-    // Sửa lại selector khớp với data-testid="ib-otp-code" thực tế
-    const input = await page.waitForSelector(
-        'input[data-testid="ib-otp-code"]',
-        { timeout: 15000 }
-    );
-
-    await input.click({ clickCount: 3 });
-    await input.type(code, { delay: 80 });
+    const input = await waitForOtpInput(page);
+    try {
+        await input.click({ clickCount: 3 });
+        await input.type(code, { delay: 80 });
+    } finally {
+        await input.dispose();
+    }
 
     console.log('✅ Đã nhập mã code');
     await sendMessage(
@@ -145,66 +155,72 @@ if (!clicked) {
     console.log('✅ Đã click tab "Chuyển hoàn tiền cho người khác"');
 
     // ===== 2. UPLOAD FILE CSV =====
-    console.log('📤 Bắt đầu upload file CSV');
-    
-    // đảm bảo tab đã render xong
-    await sleep(2000);
-    
-    // lấy input file (KHÔNG check visible)
-    const fileInput = await page.waitForSelector(
-        'input[type="file"][accept=".csv"]',
-        { timeout: 15000 }
-    );
-    
-    // upload file
-    await fileInput.uploadFile(csvPath);
-    console.log('✅ Đã upload file CSV:', csvPath);
-    // đợi hệ thống xử lý file
+    if ((await fs.promises.stat(csvPath)).size === 0) {
+        throw new Error('File CSV hoàn tiền đang trống.');
+    }
+
+    const fileInput = await page.waitForSelector('input[type="file"][accept=".csv"]', {
+        timeout: 15000
+    });
+    const confirmSelector = '[data-testid="ibBatchResultConfirm"]';
+    const uploadErrorSelector = '.el-message--error, .el-notification.error, .el-notification:has(.el-notification__icon.el-icon-error)';
+
+    try {
+        await fileInput.uploadFile(csvPath);
+    } finally {
+        await fileInput.dispose();
+    }
+    console.log('Đã chọn CSV. Đang chờ Vantage xử lý:', path.basename(csvPath));
+
+    let result;
+    try {
+        result = await page.waitForFunction(
+            (confirmSelector, errorSelector) => {
+                const isVisible = element =>
+                    element.getClientRects().length > 0 &&
+                    getComputedStyle(element).visibility === 'visible';
+                const confirm = Array.from(document.querySelectorAll(confirmSelector)).find(
+                    element => isVisible(element) && !element.matches(':disabled, [aria-disabled="true"]')
+                );
+                if (confirm) return confirm;
+
+                const uploadError = Array.from(document.querySelectorAll(errorSelector)).find(isVisible);
+                return uploadError ? (uploadError.textContent.trim() || 'Vantage báo lỗi khi xử lý CSV.') : false;
+            },
+            { timeout: 60000 },
+            confirmSelector,
+            uploadErrorSelector
+        );
+    } catch (error) {
+        if (error.name !== 'TimeoutError') throw error;
+        throw new Error('Vantage chưa hiện nút Đồng ý sau 60 giây xử lý CSV. Hãy kiểm tra thông báo trên trang hoàn tiền và định dạng file CSV.', { cause: error });
+    }
+
+    try {
+        const confirmButton = result.asElement();
+        if (!confirmButton) {
+            console.error('Vantage báo lỗi khi xử lý CSV:', await result.jsonValue());
+            throw new Error('Vantage báo lỗi khi xử lý CSV. Xem thông báo chi tiết trong cửa sổ chạy bot.');
+        }
+        await confirmButton.click();
+        console.log('Đã bấm Đồng ý sau khi Vantage xử lý CSV');
+    } finally {
+        await result.dispose();
+    }
     await sleep(3000);
 
-    // ===== XÁC NHẬN KẾT QUẢ TRÊN POPUP (ĐỒNG Ý) =====
-console.log('🔍 Đang chờ nút "Đồng ý" xuất hiện...');
-const confirmResultSelector = '[data-testid="ibBatchResultConfirm"]';
-
-// Đợi nút hiển thị và sẵn sàng click
-await page.waitForSelector(confirmResultSelector, { visible: true, timeout: 5000 });
-
-console.log('🖱️ Đang bấm nút Đồng ý...');
-await page.evaluate((selector) => {
-    const btn = document.querySelector(selector);
-    if (btn) {
-        btn.scrollIntoView({ block: 'center' });
-        btn.click();
-    }
-}, confirmResultSelector);
-
-// Đợi hệ thống phản hồi sau khi bấm Đồng ý
-await sleep(3000);
-
     // ===== GỬI MÃ CODE =====
-console.log('📨 Chuẩn bị gửi mã code xác minh');
+    console.log('Đang chờ nút Gửi mã khả dụng');
+    try {
+        await page.locator(OTP_SEND_SELECTOR).setTimeout(30000).click();
+    } catch (error) {
+        if (error.name !== 'TimeoutError') throw error;
+        throw new Error('Nút Gửi mã OTP chưa khả dụng sau 30 giây.', { cause: error });
+    }
 
-// scroll xuống cuối trang
-await page.evaluate(() => {
-    window.scrollTo(0, document.body.scrollHeight);
-});
-
-await sleep(1500);
-
-// click nút "Gửi mã"
-const sent = await page.evaluate(() => {
-    const btn = document.querySelector('[data-testid="ib-otp-send-btn"]');
-    if (!btn) return false;
-    btn.scrollIntoView({ block: 'center' });
-    btn.click();
-    return true;
-});
-
-if (!sent) {
-    throw new Error('❌ Không click được nút Gửi mã code');
-}
-
-console.log('✅ Đã click Gửi mã code');
+    const otpInput = await waitForOtpInput(page);
+    await otpInput.dispose();
+    console.log('Đã bấm Gửi mã và tìm thấy ô nhập OTP');
 
 }
 

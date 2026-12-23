@@ -76,7 +76,7 @@ async function startRebateTransferReject(chatId) {
 
         // ===== 4. CHỜ OTP =====
         const verificationCode = await waitForOTP(chatId);
-        console.log('🔐 Nhận OTP:', verificationCode);
+        console.log('🔐 Đã nhận OTP từ Telegram');
 
         // ===== 5. ĐIỀN OTP =====
         await inputVerificationCode(page, verificationCode);

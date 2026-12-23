@@ -47,11 +47,6 @@ async function startRebateTransferSingle(chatId, csvPath) {
         // ===== UPLOAD FILE =====
         await transferRebate(page, csvPath);
 
-        await sleep(3000);
-
-        try { await page.keyboard.press('Escape'); } catch {}
-        await sleep(2000);
-
         // ===== YÊU CẦU OTP =====
         await sendMessage(
             chatId,
@@ -61,7 +56,7 @@ async function startRebateTransferSingle(chatId, csvPath) {
 
         const verificationCode = await waitForOTP(chatId);
 
-        console.log('🔐 OTP:', verificationCode);
+        console.log('🔐 Đã nhận OTP từ Telegram');
 
         // ===== INPUT OTP =====
         await inputVerificationCode(page, verificationCode);
@@ -96,21 +91,12 @@ async function startRebateTransfer(chatId) {
         // ===== 2. UPLOAD CSV + CLICK GỬI MÃ =====
         await transferRebate(page, csvPath);
 
-        await sleep(3000);
-
-        // 4️⃣ Đóng popup bằng ESC
-        try {
-            await page.keyboard.press('Escape');
-        } catch {}
-    
-        await sleep(3000);
-
         // ===== 3. YÊU CẦU USER NHẬP CODE =====
         await sendMessage(chatId,'📧 *Vui lòng nhập mã code từ email*',{ parse_mode: 'Markdown' });
 
         // ===== 4. CHỜ USER GỬI CODE =====
         const verificationCode = await waitForOTP(chatId);
-        console.log('🔐 Nhận được mã code:', verificationCode);
+        console.log('🔐 Đã nhận OTP từ Telegram');
 
         // ===== 5. ĐIỀN CODE VÀO WEB =====
         await inputVerificationCode(page, verificationCode);
