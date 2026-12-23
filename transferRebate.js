@@ -14,19 +14,25 @@ function sleep(ms) {
 }
 
 async function waitForTransferLoading(page, nextAction) {
+    const deadline = Date.now() + 60000;
+    const loadingIsHidden = () => !Array.from(document.querySelectorAll('.el-loading-spinner')).some(spinner =>
+        spinner.getClientRects().length > 0 &&
+        getComputedStyle(spinner).visibility === 'visible'
+    );
+
     try {
-        const ready = await page.waitForFunction(
-            () => !Array.from(document.querySelectorAll('.el-loading-spinner')).some(spinner =>
-                spinner.getClientRects().length > 0 &&
-                getComputedStyle(spinner).visibility === 'visible'
-            ),
-            { timeout: 60000 }
-        );
-        await ready.dispose();
+        let remaining = deadline - Date.now();
+        while (remaining > 0) {
+            const ready = await page.waitForFunction(loadingIsHidden, { timeout: remaining });
+            await ready.dispose();
+            await sleep(3000);
+            if (await page.evaluate(loadingIsHidden)) return;
+            remaining = deadline - Date.now();
+        }
     } catch (error) {
         if (error.name !== 'TimeoutError') throw error;
-        throw new Error(`Trang chuyển rebate vẫn đang tải sau 60 giây. Bot dừng trước khi ${nextAction}.`, { cause: error });
     }
+    throw new Error(`Trang chuyển rebate vẫn đang tải sau 60 giây. Bot dừng trước khi ${nextAction}.`);
 }
 
 async function waitForOtpInput(page) {
@@ -191,9 +197,12 @@ async function transferRebate(page, csvPath) {
                 const uploadError = Array.from(document.querySelectorAll(errorSelector)).find(isVisible);
                 if (uploadError) return uploadError.textContent.trim() || 'Vantage báo lỗi khi xử lý CSV.';
 
-                const confirm = Array.from(document.querySelectorAll(confirmSelector)).find(
-                    element => isVisible(element) && !element.matches(':disabled, [aria-disabled="true"]')
-                );
+                const confirm = Array.from(document.querySelectorAll(confirmSelector)).find(element => {
+                    const success = element.closest('.zeus-ht-ui-modal-body')
+                        ?.querySelector('.ib-batch-result-modal__success');
+                    return success && isVisible(success) && isVisible(element) &&
+                        !element.matches(':disabled, [aria-disabled="true"], [aria-busy="true"]');
+                });
                 return confirm || false;
             },
             { timeout: 60000 },
@@ -202,7 +211,7 @@ async function transferRebate(page, csvPath) {
         );
     } catch (error) {
         if (error.name !== 'TimeoutError') throw error;
-        throw new Error('Vantage chưa hiện nút Đồng ý sau 60 giây xử lý CSV. Hãy kiểm tra thông báo trên trang hoàn tiền và định dạng file CSV.', { cause: error });
+        throw new Error('Vantage chưa hiện xác nhận tải CSV thành công sau 60 giây. Hãy kiểm tra thông báo trên trang hoàn tiền và định dạng file CSV.', { cause: error });
     }
 
     try {
@@ -216,7 +225,7 @@ async function transferRebate(page, csvPath) {
     } finally {
         await result.dispose();
     }
-    await sleep(3000);
+    await page.waitForSelector(confirmSelector, { hidden: true, timeout: 15000 });
 
     // ===== GỬI MÃ CODE =====
     await waitForTransferLoading(page, 'bấm Gửi mã');
